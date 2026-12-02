@@ -19,6 +19,8 @@ Watch transport, iOS notification-service rendering, Apple communication notific
 
 ## Current desktop and web release
 
+[macOS0.1.15](docs/SYNDICATE_MACOS_NOTIFICATIONS_0.1.15.md) fixes stale room-mute decisions and silent wake/resume catch-up. Its signed/notarized universal installer and native update feed are published. Web and Windows/Linux remain on0.1.14; other platforms are unchanged.
+
 [0.1.14](docs/SYNDICATE_SUITE_0.1.14.md) brings web/macOS/Windows/Linux onto the adaptive conversation rail and latest shared Matrix room-mute baseline. Browser-only phone dialog sizing lives in the PWA shell. Signed/notarized Mac DMG/ZIP, unsigned-preview Windows EXE/MSI, Linux DEB/portable packages, public source, matching checksums and update feeds are published. Existing profiles and pinned update trust identity are retained; old0.1.10 direct-origin bridge endpoints remain. Native upgrade and public delivery evidence, custom CLI profile relaunch limitations and unverified physical-device scope are in the release receipt. iOS/Watch, Android and Loader are unchanged.
 
 ## Roadmap
