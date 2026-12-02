@@ -117,6 +117,7 @@ declare global {
     }
 
     interface Electron {
+        onNotificationPowerState?(callback: (state: { suspended: boolean; resumedAt: number }) => void): () => void;
         onScheduleTick?(callback: () => void): () => void;
         // Legacy
         on(channel: ElectronChannel, listener: (event: Event, ...args: any[]) => void): void;

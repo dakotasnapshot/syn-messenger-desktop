@@ -7,6 +7,8 @@ Please see LICENSE files in the repository root for full details.
 */
 import { mocked, type MockedObject } from "jest-mock-vitest-adapter";
 import {
+    ConditionKind,
+    PushRuleActionName,
     ClientEvent,
     type MatrixClient,
     Room,
@@ -125,6 +127,8 @@ describe("Notifier", () => {
         addEventListener: jest.fn(),
         connect: jest.fn(),
         start: jest.fn(),
+        stop: jest.fn(),
+        disconnect: jest.fn(),
     };
     const mockAudioContext = {
         decodeAudioData: jest.fn(),
@@ -219,6 +223,86 @@ describe("Notifier", () => {
             notifier.evaluateEvent(testEvent);
             expect(mockClient.getPushActionsForEvent).not.toHaveBeenCalled();
             expect(MockPlatform.loudNotification).not.toHaveBeenCalled();
+        });
+    });
+
+    describe("native resume suppression", () => {
+        it("silences popup, custom handling and direct audio until catch-up completes; delayed old events stay silent", async () => {
+            jest.useFakeTimers();
+            jest.setSystemTime(100000);
+            let power!: (state: { suspended: boolean; resumedAt: number }) => void;
+            const old = window.electron,
+                unsubscribe = jest.fn();
+            window.electron = {
+                ...old,
+                send: jest.fn(),
+                onNotificationPowerState: (cb) => {
+                    power = cb;
+                    return unsubscribe;
+                },
+            } as Electron;
+            try {
+                notifier.start();
+                mockClient.getPushActionsForEvent.mockReturnValue({ notify: true, tweaks: { sound: true } });
+                power({ suspended: true, resumedAt: 0 });
+                notifier.evaluateEvent(testEvent);
+                power({ suspended: false, resumedAt: 100000 });
+                notifier.displayPopupNotification(testEvent, testRoom);
+                await notifier.playAudioNotification(testEvent, testRoom);
+                expect(MockPlatform.displayNotification).not.toHaveBeenCalled();
+                expect(MockPlatform.loudNotification).not.toHaveBeenCalled();
+                jest.setSystemTime(120000);
+                notifier.onSyncStateChange(SyncState.Syncing, SyncState.Syncing, { catchingUp: false });
+                notifier.evaluateEvent(
+                    new MatrixEvent({ type: EventType.RoomMessage, room_id: roomId, origin_server_ts: 99999 }),
+                );
+                expect(mockClient.getPushActionsForEvent).not.toHaveBeenCalled();
+                const fresh = new MatrixEvent({
+                    type: EventType.RoomMessage,
+                    room_id: roomId,
+                    origin_server_ts: 120001,
+                });
+                notifier.evaluateEvent(fresh);
+                expect(mockClient.getPushActionsForEvent).toHaveBeenCalledWith(fresh, true);
+            } finally {
+                notifier.stop();
+                window.electron = old;
+                jest.useRealTimers();
+            }
+            expect(unsubscribe).toHaveBeenCalledTimes(1);
+        });
+    });
+
+    describe("confirmed shared room mute", () => {
+        it("blocks a cached notify action after the standard Matrix mute changed", async () => {
+            testRoom.addAccountData([
+                new MatrixEvent({ type: SCHEDULE_EVENT_TYPE, content: { ...defaultSchedule(), enabled: true } }),
+            ]);
+            mockClient.pushRules = {
+                global: {
+                    override: [
+                        {
+                            rule_id: roomId,
+                            enabled: true,
+                            default: false,
+                            conditions: [{ kind: ConditionKind.EventMatch, key: "room_id", pattern: roomId }],
+                            actions: [PushRuleActionName.DontNotify],
+                        },
+                    ],
+                },
+            };
+            mockClient.getPushActionsForEvent.mockReturnValue({ notify: true, tweaks: { sound: true } });
+            notifier.evaluateEvent(testEvent);
+            notifier.displayPopupNotification(testEvent, testRoom);
+            await notifier.playAudioNotification(testEvent, testRoom);
+            expect(MockPlatform.displayNotification).not.toHaveBeenCalled();
+            expect(MockPlatform.loudNotification).not.toHaveBeenCalled();
+            expect(mockAudioBufferSourceNode.start).not.toHaveBeenCalled();
+        });
+        it("recalculates cached event actions at delivery after an unmute edge", () => {
+            mockClient.getPushActionsForEvent.mockReturnValue({ notify: false, tweaks: {} });
+            notifier.evaluateEvent(testEvent);
+            expect(mockClient.getPushActionsForEvent).toHaveBeenCalledWith(testEvent, true);
         });
     });
 
@@ -618,8 +702,8 @@ describe("Notifier", () => {
             await notifier.playAudioNotification(testEvent, otherRoom);
 
             expect(customPlaySpy).toHaveBeenCalledTimes(2);
-            expect(customPlaySpy).toHaveBeenNthCalledWith(1, soundA.url);
-            expect(customPlaySpy).toHaveBeenNthCalledWith(2, soundB.url);
+            expect(customPlaySpy).toHaveBeenNthCalledWith(1, soundA.url, false, expect.any(Function));
+            expect(customPlaySpy).toHaveBeenNthCalledWith(2, soundB.url, false, expect.any(Function));
             customPlaySpy.mockRestore();
         });
 

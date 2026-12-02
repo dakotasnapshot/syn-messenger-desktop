@@ -20,11 +20,19 @@ export class BackgroundAudio {
     private sounds: Record<string, AudioBuffer> = {};
     /** How many sounds started here are still going. */
     private playing = 0;
+    private generation = 0;
+    private readonly sources = new Set<AudioBufferSourceNode>();
+    public stopAll(): void {
+        this.generation++;
+        for (const source of this.sources) source.stop();
+        this.sources.clear();
+    }
 
     public async pickFormatAndPlay<F extends Array<keyof typeof formatMap>>(
         urlPrefix: string,
         formats: F,
         loop = false,
+        shouldPlay = (): boolean => true,
     ): Promise<AudioBufferSourceNode> {
         const format = this.pickFormat(...formats);
         if (!format) {
@@ -32,10 +40,11 @@ export class BackgroundAudio {
             // Will probably never happen. If happened, format="" and will fail to load audio. Who cares...
         }
 
-        return this.play(`${urlPrefix}.${format}`, loop);
+        return this.play(`${urlPrefix}.${format}`, loop, shouldPlay);
     }
 
-    public async play(url: string, loop = false): Promise<AudioBufferSourceNode> {
+    public async play(url: string, loop = false, shouldPlay = (): boolean => true): Promise<AudioBufferSourceNode> {
+        const generation = this.generation;
         if (!this.sounds.hasOwnProperty(url)) {
             // No cache, fetch it
             const response = await fetch(url);
@@ -52,8 +61,15 @@ export class BackgroundAudio {
         source.connect(this.audioContext.destination);
 
         await this.audioContext.resume();
+        if (generation !== this.generation || !shouldPlay()) {
+            source.disconnect();
+            if (this.playing === 0) void this.audioContext.suspend();
+            return source;
+        }
+        this.sources.add(source);
         this.playing++;
         source.onended = () => {
+            this.sources.delete(source);
             source.disconnect();
             this.playing--;
             // Every sound played here shares the one context, which is suspended rather than closed so

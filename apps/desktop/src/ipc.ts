@@ -23,12 +23,37 @@ import Store, { clearDataAndRelaunch } from "./store.js";
 import { getConfig } from "./config.js";
 import { managedUpdateFeedUrl } from "./managed-updater.js";
 
+import { notificationPower } from "./notification-power.js";
+
 import { roomScheduleClock } from "./schedule-clock.js";
 
 void app.whenReady().then(() => {
-    powerMonitor.on("resume", () => roomScheduleClock.wake());
+    const publish = (): void => {
+        global.mainWindow?.webContents.send("notification_power_state", notificationPower.snapshot());
+    };
+    powerMonitor.on("suspend", () => {
+        notificationPower.suspend();
+        publish();
+    });
+    powerMonitor.on("resume", () => {
+        notificationPower.resume();
+        publish();
+        roomScheduleClock.wake();
+    });
 });
 app.on("before-quit", () => roomScheduleClock.stop());
+
+ipcMain.on("notification_power_state_request", (event) => {
+    const contents = global.mainWindow?.webContents;
+    if (
+        contents &&
+        event.sender === contents &&
+        event.senderFrame === contents.mainFrame &&
+        event.senderFrame?.url.startsWith("vector://vector/")
+    ) {
+        contents.send("notification_power_state", notificationPower.snapshot());
+    }
+});
 
 let focusHandlerAttached = false;
 ipcMain.on("loudNotification", function (): void {

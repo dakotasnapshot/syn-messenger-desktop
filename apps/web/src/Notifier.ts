@@ -27,6 +27,8 @@ import { logger } from "matrix-js-sdk/src/logger";
 import { type PermissionChanged as PermissionChangedEvent } from "@matrix-org/analytics-events/types/typescript/PermissionChanged";
 import { type SessionMembershipData, type IRTCNotificationContent } from "matrix-js-sdk/src/matrixrtc";
 
+import { NotificationResumeGuard } from "./utils/NotificationResumeGuard";
+import { getRoomNotifsState, RoomNotifState } from "./RoomNotifs";
 import { roomMuteScheduler, type RoomMuteScheduleController } from "./utils/SyndicateRoomMuteScheduler";
 import { roomScheduleMutes } from "./utils/SyndicateNotificationSchedule";
 import SdkConfig from "./SdkConfig";
@@ -167,6 +169,16 @@ export default class Notifier extends TypedEventEmitter<keyof EmittedEvents, Emi
     private isSyncing?: boolean;
 
     private backgroundAudio = new BackgroundAudio();
+    private readonly resumeGuard = new NotificationResumeGuard();
+    private unsubscribePower?: () => void;
+    private suppressNotification(ev: MatrixEvent, room: Room): boolean {
+        const cli = this.sdkContext.client;
+        return (
+            this.resumeGuard.suppress(ev.getTs()) ||
+            !cli ||
+            getRoomNotifsState(cli, room.roomId) === RoomNotifState.Mute
+        );
+    }
 
     /**
      * Per-sound timestamp (ms, from {@link Date.now}) of the last *audible* notification, keyed by the
@@ -226,7 +238,11 @@ export default class Notifier extends TypedEventEmitter<keyof EmittedEvents, Emi
             return;
         }
 
-        if (localNotificationsAreSilenced(cli) || roomScheduleMutes(cli, room.roomId)) {
+        if (
+            this.suppressNotification(ev, room) ||
+            localNotificationsAreSilenced(cli) ||
+            roomScheduleMutes(cli, room.roomId)
+        ) {
             return;
         }
 
@@ -312,7 +328,12 @@ export default class Notifier extends TypedEventEmitter<keyof EmittedEvents, Emi
     // XXX: Exported for tests
     public async playAudioNotification(ev: MatrixEvent, room: Room): Promise<void> {
         const cli = this.sdkContext.client;
-        if (!cli || localNotificationsAreSilenced(cli) || roomScheduleMutes(cli, room.roomId)) {
+        if (
+            !cli ||
+            this.suppressNotification(ev, room) ||
+            localNotificationsAreSilenced(cli) ||
+            roomScheduleMutes(cli, room.roomId)
+        ) {
             return;
         }
 
@@ -335,13 +356,34 @@ export default class Notifier extends TypedEventEmitter<keyof EmittedEvents, Emi
         this.lastAudioNotificationMs.set(soundKey, now);
 
         if (sound) {
-            await this.backgroundAudio.play(sound.url);
+            await this.backgroundAudio.play(
+                sound.url,
+                false,
+                () =>
+                    !this.suppressNotification(ev, room) &&
+                    !roomScheduleMutes(cli, room.roomId) &&
+                    !localNotificationsAreSilenced(cli),
+            );
         } else {
-            await this.backgroundAudio.pickFormatAndPlay("media/message", ["mp3", "ogg"]);
+            await this.backgroundAudio.pickFormatAndPlay(
+                "media/message",
+                ["mp3", "ogg"],
+                false,
+                () =>
+                    !this.suppressNotification(ev, room) &&
+                    !roomScheduleMutes(cli, room.roomId) &&
+                    !localNotificationsAreSilenced(cli),
+            );
         }
     }
 
     public start(): void {
+        this.unsubscribePower?.();
+        this.unsubscribePower = window.electron?.onNotificationPowerState?.((state) => {
+            this.resumeGuard.power(state);
+            this.pendingEncryptedEventIds = [];
+            this.backgroundAudio.stopAll();
+        });
         this.muteScheduleController?.stop();
         this.muteScheduleController = roomMuteScheduler(this.sdkContext.client!);
         this.muteScheduleController.start();
@@ -354,6 +396,9 @@ export default class Notifier extends TypedEventEmitter<keyof EmittedEvents, Emi
     }
 
     public stop(): void {
+        this.unsubscribePower?.();
+        this.unsubscribePower = undefined;
+        this.backgroundAudio.stopAll();
         this.muteScheduleController?.stop();
         this.muteScheduleController = undefined;
         this.sdkContext.client?.removeListener(RoomEvent.Timeline, this.onEvent);
@@ -491,6 +536,7 @@ export default class Notifier extends TypedEventEmitter<keyof EmittedEvents, Emi
     public onSyncStateChange = (state: SyncState, prevState: SyncState | null, data?: SyncStateData): void => {
         if (!this.sdkContext.client) return;
         if (state === SyncState.Syncing) {
+            this.resumeGuard.synced(data?.catchingUp === true, data?.fromCache);
             this.isSyncing = true;
         } else if (state === SyncState.Stopped || state === SyncState.Error) {
             this.isSyncing = false;
@@ -571,9 +617,9 @@ export default class Notifier extends TypedEventEmitter<keyof EmittedEvents, Emi
             return;
         }
 
-        if (roomScheduleMutes(this.sdkContext.client, roomId)) return;
+        if (this.suppressNotification(ev, room) || roomScheduleMutes(this.sdkContext.client, roomId)) return;
 
-        const actions = this.sdkContext.client.getPushActionsForEvent(ev);
+        const actions = this.sdkContext.client.getPushActionsForEvent(ev, true);
 
         if (actions?.notify) {
             this.performCustomEventHandling(ev);

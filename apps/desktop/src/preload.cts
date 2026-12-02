@@ -37,6 +37,13 @@ const CHANNELS = [
 ];
 
 contextBridge.exposeInMainWorld("electron", {
+    onNotificationPowerState: (callback: (state: { suspended: boolean; resumedAt: number }) => void): (() => void) => {
+        const listener = (_event: IpcRendererEvent, state: { suspended: boolean; resumedAt: number }): void =>
+            callback(state);
+        ipcRenderer.on("notification_power_state", listener);
+        ipcRenderer.send("notification_power_state_request");
+        return () => ipcRenderer.removeListener("notification_power_state", listener);
+    },
     onScheduleTick: (callback: () => void): (() => void) => {
         const listener = (): void => callback();
         ipcRenderer.on("notification_schedule_tick", listener);

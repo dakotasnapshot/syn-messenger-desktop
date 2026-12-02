@@ -25,13 +25,13 @@ describe("BackgroundAudio", () => {
     };
 
     /** The sources handed out by the mocked context, in the order they were created. */
-    let sources: Array<{ start: Mock; disconnect: Mock; onended?: () => void }>;
+    let sources: Array<{ start: Mock; stop: Mock; disconnect: Mock; onended?: () => void }>;
 
     beforeEach(() => {
         sources = [];
         audioContext = {
             createBufferSource: vi.fn().mockImplementation(() => {
-                const source = { start: vi.fn(), connect: vi.fn(), disconnect: vi.fn() };
+                const source = { start: vi.fn(), stop: vi.fn(), connect: vi.fn(), disconnect: vi.fn() };
                 sources.push(source);
                 return source;
             }),
@@ -73,5 +73,25 @@ describe("BackgroundAudio", () => {
         sources[1].onended!();
 
         expect(audioContext.suspend).toHaveBeenCalledTimes(1);
+    });
+    it("cancels sounds waiting for decode or AudioContext resume across sleep", async () => {
+        const audio = new BackgroundAudio();
+        let release!: () => void;
+        audioContext.resume.mockImplementationOnce(() => new Promise<void>((r) => (release = r)));
+        const pending = audio.play("pending.mp3");
+        await vi.waitFor(() => expect(audioContext.resume).toHaveBeenCalled());
+        audio.stopAll();
+        release();
+        await pending;
+        expect(sources[0].start).not.toHaveBeenCalled();
+        await audio.play("fresh.mp3");
+        expect(sources[1].start).toHaveBeenCalledOnce();
+        audio.stopAll();
+        expect(sources[1].stop).toHaveBeenCalledOnce();
+    });
+    it("rechecks the room mute immediately before an asynchronously loaded sound starts", async () => {
+        const audio = new BackgroundAudio();
+        await audio.play("muted.mp3", false, () => false);
+        expect(sources[0].start).not.toHaveBeenCalled();
     });
 });
